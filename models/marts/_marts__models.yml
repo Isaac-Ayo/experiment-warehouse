@@ -1,0 +1,47 @@
+version: 2
+
+models:
+  - name: fct_experiment_health
+    description: >
+      Sample Ratio Mismatch check. Read this BEFORE fct_experiment_results.
+      An experiment flagged here is not readable regardless of its p-value.
+    columns:
+      - name: experiment_key
+        tests: [unique, not_null]
+      - name: n_total
+        tests:
+          - dbt_utils.accepted_range:
+              min_value: 1
+              inclusive: true
+      - name: has_sample_ratio_mismatch
+        tests: [not_null]
+
+  - name: fct_experiment_results
+    description: >
+      Per-metric readout against control, with lift, a two-proportion z test,
+      a two-sided p-value and a 95% confidence interval on absolute difference.
+    tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns: [experiment_key, metric_name]
+    columns:
+      - name: p_value
+        description: Two-sided. Null when a variant has zero users or a degenerate rate.
+        tests:
+          - dbt_utils.accepted_range:
+              min_value: 0
+              max_value: 1
+              inclusive: true
+      - name: control_rate
+        tests:
+          - dbt_utils.accepted_range:
+              min_value: 0
+              max_value: 1
+              inclusive: true
+      - name: treatment_rate
+        tests:
+          - dbt_utils.accepted_range:
+              min_value: 0
+              max_value: 1
+              inclusive: true
+      - name: is_readable
+        tests: [not_null]

@@ -1,0 +1,53 @@
+name: 'experiment_warehouse'
+version: '1.0.0'
+config-version: 2
+
+profile: 'experiment_warehouse'
+
+model-paths: ["models"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+analysis-paths: ["analyses"]
+target-path: "target"
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+models:
+  experiment_warehouse:
+    staging:
+      +materialized: view
+      +schema: staging
+    intermediate:
+      +materialized: ephemeral
+    marts:
+      +materialized: table
+      +schema: marts
+
+seeds:
+  experiment_warehouse:
+    +schema: raw
+    raw_users:
+      +column_types:
+        user_id: varchar(32)
+        signup_date: date
+    raw_experiment_assignments:
+      +column_types:
+        assignment_id: varchar(40)
+        user_id: varchar(32)
+        assigned_at: timestamp_ntz
+    raw_events:
+      +column_types:
+        event_id: varchar(40)
+        user_id: varchar(32)
+        event_at: timestamp_ntz
+        revenue_amount: number(12,2)
+
+vars:
+  # Analysis window. Users exposed outside this window are excluded.
+  experiment_start: '2026-09-01'
+  experiment_end: '2026-10-15'
+  # Sample Ratio Mismatch alarm. Chi-square critical value, 1 degree of freedom.
+  # 10.828 corresponds to p < 0.001.
+  srm_chi_square_threshold: 10.828

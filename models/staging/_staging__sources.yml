@@ -1,0 +1,30 @@
+version: 2
+
+seeds:
+  - name: raw_users
+    description: Synthetic user registry. Seeded so the project runs for anyone who clones it.
+    columns:
+      - name: user_id
+        tests: [unique, not_null]
+
+  - name: raw_experiment_assignments
+    description: >
+      One row per user per experiment, written by the assignment service at
+      bucketing time. Assignment is not the same thing as exposure.
+    columns:
+      - name: assignment_id
+        tests: [unique, not_null]
+      - name: user_id
+        tests: [not_null]
+      - name: variant
+        tests:
+          - accepted_values:
+              values: ['control', 'treatment']
+
+  - name: raw_events
+    description: Behavioural event stream.
+    columns:
+      - name: event_id
+        tests: [unique, not_null]
+      - name: user_id
+        tests: [not_null]
