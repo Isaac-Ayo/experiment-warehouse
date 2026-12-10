@@ -12,19 +12,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  validate:
-    name: Parse and validate the dbt project
+  duckdb:
+    name: Full build and tests on DuckDB
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     env:
-      # dbt renders the profile before doing anything, and the Snowflake fields
-      # have no defaults. These are placeholders: `dbt parse` resolves every
-      # ref() and source(), expands macros and builds the DAG without ever
-      # opening a warehouse connection.
-      SNOWFLAKE_ACCOUNT: parse-only
-      SNOWFLAKE_USER: parse-only
-      SNOWFLAKE_PASSWORD: parse-only
+      # dbt renders every output in the profile, and the Snowflake ones call
+      # env_var() with no default. These placeholders let the profile render;
+      # the duckdb target never touches them.
+      SNOWFLAKE_ACCOUNT: unused
+      SNOWFLAKE_USER: unused
+      SNOWFLAKE_PASSWORD: unused
       DBT_PROFILES_DIR: ${{ github.workspace }}
 
     steps:
@@ -46,8 +45,10 @@ jobs:
       - name: dbt deps
         run: dbt deps
 
-      - name: dbt parse
-        run: dbt parse --target ci
+      # Seeds are committed and synthetic, so this builds every model and runs
+      # every test against a real engine without needing any credentials.
+      - name: dbt build
+        run: dbt build --target duckdb
 
   secrets-check:
     name: Check for warehouse credentials
@@ -58,9 +59,9 @@ jobs:
       - id: probe
         run: echo "configured=${{ secrets.SNOWFLAKE_ACCOUNT != '' }}" >> "$GITHUB_OUTPUT"
 
-  build:
+  snowflake:
     name: Build and test models on Snowflake
-    needs: [validate, secrets-check]
+    needs: [duckdb, secrets-check]
     # Skipped, not failed, when no warehouse credentials are configured.
     if: needs.secrets-check.outputs.configured == 'true'
     runs-on: ubuntu-latest

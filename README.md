@@ -107,12 +107,21 @@ Three singular tests encode things that should be impossible:
 
 ## CI
 
-`.github/workflows/ci.yml` runs `dbt build` against Snowflake on every pull
-request. Each PR builds into **its own schema** (`DBT_CI_PR_<number>`) so
-concurrent runs can't collide, and a teardown step drops it afterwards — abandoned
-CI schemas are a small but real recurring storage cost.
+`.github/workflows/ci.yml` runs in two stages.
 
-Required repository secrets:
+**Every push and pull request** builds every model and runs every test against
+**DuckDB**. The seeds are committed and the project uses no Snowflake-specific
+SQL, so this needs no account, no credentials and no secrets — a fork gets a
+green build immediately.
+
+**When Snowflake credentials are configured**, a second job repeats the build
+against Snowflake. Each PR builds into **its own schema** (`DBT_CI_PR_<number>`)
+so concurrent runs can't collide, and a teardown step drops it afterwards —
+abandoned CI schemas are a small but real recurring storage cost. Without those
+secrets the job is **skipped rather than failed**, because a red build that only
+means "no warehouse attached" trains you to ignore red builds.
+
+Optional repository secrets for the Snowflake stage:
 
 ```
 SNOWFLAKE_ACCOUNT  SNOWFLAKE_USER  SNOWFLAKE_PASSWORD
@@ -123,17 +132,29 @@ SNOWFLAKE_ROLE     SNOWFLAKE_WAREHOUSE  SNOWFLAKE_DATABASE
 
 ## Running it
 
+No warehouse required. The project uses no Snowflake-specific SQL, so the whole
+thing — seeds, models, tests — runs on DuckDB from a clean clone:
+
 ```bash
 pip install -r requirements.txt
-cp profiles.yml.example ~/.dbt/profiles.yml   # then fill in
+cp profiles.yml.example profiles.yml
 dbt deps
-dbt seed --full-refresh
+dbt build --target duckdb
+```
+
+That is the command CI runs. It builds 3 seeds, 3 views and 2 tables and passes
+28 data tests in about three seconds, and it reproduces every number in the table
+below exactly.
+
+Against a real warehouse, point the `dev` target at Snowflake instead:
+
+```bash
+cp profiles.yml.example ~/.dbt/profiles.yml   # then fill in
 dbt build
 ```
 
-Seeds are synthetic and committed, so a clean clone reproduces every number in
-this README without access to anything. Regenerate them with
-`python scripts/generate_seeds.py` — the random seed is fixed.
+Seeds are synthetic and committed, so nothing here depends on access to anything.
+Regenerate them with `python scripts/generate_seeds.py` — the random seed is fixed.
 
 ### What the seeded data demonstrates
 

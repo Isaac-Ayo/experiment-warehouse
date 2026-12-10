@@ -36,13 +36,13 @@ seeds:
       +column_types:
         assignment_id: varchar(40)
         user_id: varchar(32)
-        assigned_at: timestamp_ntz
+        assigned_at: timestamp
     raw_events:
       +column_types:
         event_id: varchar(40)
         user_id: varchar(32)
-        event_at: timestamp_ntz
-        revenue_amount: number(12,2)
+        event_at: timestamp
+        revenue_amount: decimal(12,2)
 
 vars:
   # Analysis window. Users exposed outside this window are excluded.

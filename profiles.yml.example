@@ -27,3 +27,13 @@ experiment_warehouse:
       schema: "{{ env_var('DBT_CI_SCHEMA', 'DBT_CI') }}"
       threads: 8
       query_tag: experiment_warehouse_ci
+
+    # Local validation target. This project uses no Snowflake-specific SQL,
+    # so the whole build - seeds, models, tests - runs on DuckDB with no
+    # account and no credentials:
+    #     dbt build --target duckdb
+    duckdb:
+      type: duckdb
+      path: "{{ env_var('DUCKDB_PATH', 'dev.duckdb') }}"
+      schema: main
+      threads: 4
