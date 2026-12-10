@@ -1,4 +1,4 @@
-name: dbt build
+name: CI
 
 on:
   pull_request:
@@ -8,12 +8,61 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: dbt-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  validate:
+    name: Parse and validate the dbt project
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    env:
+      # dbt renders the profile before doing anything, and the Snowflake fields
+      # have no defaults. These are placeholders: `dbt parse` resolves every
+      # ref() and source(), expands macros and builds the DAG without ever
+      # opening a warehouse connection.
+      SNOWFLAKE_ACCOUNT: parse-only
+      SNOWFLAKE_USER: parse-only
+      SNOWFLAKE_PASSWORD: parse-only
+      DBT_PROFILES_DIR: ${{ github.workspace }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install dbt
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Write profile
+        run: cp profiles.yml.example profiles.yml
+
+      - name: dbt deps
+        run: dbt deps
+
+      - name: dbt parse
+        run: dbt parse --target ci
+
+  secrets-check:
+    name: Check for warehouse credentials
+    runs-on: ubuntu-latest
+    outputs:
+      configured: ${{ steps.probe.outputs.configured }}
+    steps:
+      - id: probe
+        run: echo "configured=${{ secrets.SNOWFLAKE_ACCOUNT != '' }}" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build and test models on Snowflake
+    needs: [validate, secrets-check]
+    # Skipped, not failed, when no warehouse credentials are configured.
+    if: needs.secrets-check.outputs.configured == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
