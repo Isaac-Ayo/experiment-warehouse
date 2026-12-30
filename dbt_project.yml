@@ -51,3 +51,7 @@ vars:
   # Sample Ratio Mismatch alarm. Chi-square critical value, 1 degree of freedom.
   # 10.828 corresponds to p < 0.001.
   srm_chi_square_threshold: 10.828
+  # CUPED covariate window: purchases in this many days before ASSIGNMENT.
+  # Long enough to carry signal, short enough to still describe the user as
+  # they were going into the experiment.
+  cuped_lookback_days: 28
