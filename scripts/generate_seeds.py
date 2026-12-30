@@ -1,7 +1,8 @@
 import os, csv, random, datetime as dt
 
 random.seed(20260901)
-ROOT = r"C:\Users\isaac\Documents\Claude Code\experiment-warehouse"
+# Repo-relative, so anyone can regenerate the committed seeds and diff them.
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SEEDS = os.path.join(ROOT, "seeds")
 os.makedirs(SEEDS, exist_ok=True)
 
@@ -19,6 +20,24 @@ EXPERIMENTS = {
     # healthy, genuine null -- the pipeline should decline to call a winner
     "pricing_page_copy":     (3800, 0.500, 0.1050, 0.1082, 0.0245, 0.0251, 0.84),
 }
+
+# CUPED covariate. Purchases in the 28 days BEFORE assignment, drawn from a
+# Poisson whose mean depends on whether the user went on to convert, which is
+# what makes the covariate correlated with the metric and therefore useful.
+#
+# Be clear about what this is: in a real experiment the covariate is measured
+# before randomisation and is independent of the variant by construction. Here
+# the in-experiment outcomes were already fixed by the loop below, so the only
+# way to manufacture a correlated covariate is to condition on the realised
+# outcome. That induces a small, incidental imbalance between the arms, which
+# is exactly why fct_experiment_results_cuped checks covariate balance and
+# refuses the adjusted readout when the imbalance exceeds chance.
+#
+# These two numbers set the correlation, and therefore the size of the
+# variance reduction. They were chosen before looking at any result.
+PRE_PERIOD_DAYS = 28
+PRE_LAMBDA_NON_CONVERTER = 0.12
+PRE_LAMBDA_CONVERTER = 0.60
 
 users, assignments, events = [], [], []
 uid_n = 0
@@ -88,10 +107,59 @@ for exp, (n, ctl_share, c_conv, t_conv, c_tkt, t_tkt, exp_rate) in EXPERIMENTS.i
                 "revenue_amount": "",
             })
 
+# Everything above this line is the original event stream. Freezing the count
+# here keeps the pre-period rows strictly appended, so every row that was in
+# the committed seeds before CUPED is still byte-for-byte where it was, and
+# every existing readout is unchanged.
+n_experiment_events = len(events)
+
+converted_users = set(
+    e["user_id"] for e in events[:n_experiment_events]
+    if e["event_name"] == "purchase_completed"
+)
+signup_by_user = {u["user_id"]: u["signup_date"] for u in users}
+
+# A separate stream, so adding the covariate cannot perturb anything above.
+pre_rng = random.Random(451)
+
+def poisson(rng, lam):
+    """Knuth. Fine at these tiny rates and keeps the script dependency-free."""
+    limit, k, p = pow(2.718281828459045, -lam), 0, 1.0
+    while True:
+        p *= rng.random()
+        if p <= limit:
+            return k
+        k += 1
+
+for a in assignments:
+    assigned_at = dt.datetime.strptime(a["assigned_at"], "%Y-%m-%d %H:%M:%S")
+    window_start = assigned_at - dt.timedelta(days=PRE_PERIOD_DAYS)
+    signup = dt.datetime.strptime(signup_by_user[a["user_id"]], "%Y-%m-%d")
+    if signup > window_start:
+        window_start = signup
+    window_minutes = int((assigned_at - window_start).total_seconds() // 60)
+    if window_minutes <= 1:
+        continue
+
+    lam = (PRE_LAMBDA_CONVERTER if a["user_id"] in converted_users
+           else PRE_LAMBDA_NON_CONVERTER)
+    for _ in range(poisson(pre_rng, lam)):
+        eid_n += 1
+        at = window_start + dt.timedelta(minutes=pre_rng.randint(1, window_minutes - 1))
+        events.append({
+            "event_id": "e_%07d" % eid_n,
+            "user_id": a["user_id"],
+            "event_name": "purchase_completed",
+            "event_at": at.strftime("%Y-%m-%d %H:%M:%S"),
+            "revenue_amount": "%.2f" % round(pre_rng.lognormvariate(4.0, 0.55), 2),
+        })
+
 def write(name, rows, cols):
     path = os.path.join(SEEDS, name)
+    # Explicit LF: the committed seeds are LF, so this reproduces them
+    # byte-for-byte on any platform rather than only on Windows.
     with open(path, "w", encoding="utf-8", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=cols)
+        w = csv.DictWriter(f, fieldnames=cols, lineterminator="\n")
         w.writeheader()
         w.writerows(rows)
     print(name, len(rows), "rows")
@@ -101,15 +169,23 @@ write("raw_experiment_assignments.csv", assignments,
       ["assignment_id", "experiment_key", "user_id", "variant", "assigned_at"])
 write("raw_events.csv", events,
       ["event_id", "user_id", "event_name", "event_at", "revenue_amount"])
+print("  of which pre-period purchases:", len(events) - n_experiment_events)
 
-# quick sanity readout so we know the seeds actually demonstrate what we claim
+# quick sanity readout so we know the seeds actually demonstrate what we claim.
+# Scoped to the experiment-period events only -- a pre-period purchase is not
+# a conversion and must never be counted as one.
 from collections import defaultdict
 agg = defaultdict(lambda: defaultdict(lambda: [0, 0]))
 exposed = set()
-for e in events:
+for e in events[:n_experiment_events]:
     if e["event_name"] == "experiment_viewed":
         exposed.add(e["user_id"])
-conv = set(e["user_id"] for e in events if e["event_name"] == "purchase_completed")
+conv = set(e["user_id"] for e in events[:n_experiment_events]
+           if e["event_name"] == "purchase_completed")
+pre_count = defaultdict(int)
+for e in events[n_experiment_events:]:
+    pre_count[e["user_id"]] += 1
+
 for a in assignments:
     if a["user_id"] not in exposed:
         continue
@@ -126,3 +202,22 @@ for exp in EXPERIMENTS:
     print("%-22s control %d/%d=%.4f  treatment %d/%d=%.4f  chi2=%.2f %s" % (
         exp, c[1], c[0], c[1] / c[0], t[1], t[0], t[1] / t[0], chi,
         "<-- SRM FLAGGED" if chi > 10.828 else ""))
+
+# Correlation between the covariate and the metric, over exposed users.
+# This is the quantity CUPED's variance reduction is a function of.
+print()
+for exp in EXPERIMENTS:
+    xs, ys = [], []
+    for a in assignments:
+        if a["experiment_key"] != exp or a["user_id"] not in exposed:
+            continue
+        xs.append(pre_count[a["user_id"]])
+        ys.append(1 if a["user_id"] in conv else 0)
+    n = len(xs)
+    mx, my = sum(xs) / n, sum(ys) / n
+    cov = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / n
+    vx = sum((x - mx) ** 2 for x in xs) / n
+    vy = sum((y - my) ** 2 for y in ys) / n
+    r = cov / ((vx * vy) ** 0.5)
+    print("%-22s corr(pre_purchases, converted)=%.4f  implied variance reduction=%.1f%%" % (
+        exp, r, 100 * r * r))

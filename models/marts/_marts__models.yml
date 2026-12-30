@@ -45,3 +45,54 @@ models:
               inclusive: true
       - name: is_readable
         tests: [not_null]
+
+  - name: fct_experiment_results_cuped
+    description: >
+      CUPED-adjusted conversion readout alongside the unadjusted one, so the
+      variance reduction is visible rather than asserted. The covariate is each
+      user's purchase count in the window before ASSIGNMENT, so the treatment
+      cannot have moved it. Blocked when the experiment has a sample ratio
+      mismatch OR when the covariate itself is imbalanced across arms.
+      Note: unadjusted_p_value here uses the unpooled standard error so that
+      adjusted and unadjusted are like-for-like, and therefore differs very
+      slightly from fct_experiment_results.p_value, which pools as a
+      null-hypothesis test should.
+    tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns: [experiment_key, metric_name]
+    columns:
+      - name: experiment_key
+        tests: [unique, not_null]
+      - name: cuped_p_value
+        tests:
+          - dbt_utils.accepted_range:
+              min_value: 0
+              max_value: 1
+              inclusive: true
+      - name: covariate_correlation
+        description: corr(covariate, metric). Variance reduction is roughly its square.
+        tests:
+          - dbt_utils.accepted_range:
+              min_value: -1
+              max_value: 1
+              inclusive: true
+      - name: variance_reduction
+        description: >
+          1 - var(adjusted) / var(unadjusted). Must not be negative: a negative
+          value means the adjustment is adding noise rather than removing it,
+          which indicates a sign or term error in theta.
+        tests:
+          - dbt_utils.accepted_range:
+              min_value: 0
+              max_value: 1
+              inclusive: true
+      - name: theta
+        tests: [not_null]
+      - name: covariate_balance_z
+        description: >
+          Standardised difference in the pre-period covariate between arms.
+          Randomisation should keep this near zero; a large value means the
+          arms differed before the treatment could have done anything.
+        tests: [not_null]
+      - name: is_readable
+        tests: [not_null]

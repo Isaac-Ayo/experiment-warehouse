@@ -11,12 +11,13 @@ meaningless, and refusing to publish it.
 ```
 seeds (synthetic)  →  staging  →  intermediate  →  marts
                                                    ├── fct_experiment_health   ← read this first
-                                                   └── fct_experiment_results
+                                                   ├── fct_experiment_results
+                                                   └── fct_experiment_results_cuped
 ```
 
 ---
 
-## The three decisions this project is actually about
+## The four decisions this project is actually about
 
 ### 1. Assignment is not exposure
 
@@ -57,6 +58,31 @@ difference rather than a hypothesised equality.
 Using one for both is a common and quiet error. It doesn't throw, it just gives
 you a slightly wrong interval that nobody checks.
 
+### 4. Remove the variance you can explain, then check you were allowed to
+
+Most of the variation in whether a user converts has nothing to do with the
+treatment — it's just who the user already was. Measure that from before
+randomisation and you can subtract it, which shrinks the interval without
+touching the estimate. That's CUPED:
+
+```
+y_cuped = y - theta * (x - mean(x))        theta = cov(y, x) / var(x)
+```
+
+`fct_experiment_results_cuped` reports the adjusted result **next to** the
+unadjusted one, never instead of it. Two choices inside it are the point:
+
+**theta is fitted once per experiment across both arms.** Fit it per arm and the
+adjustment starts absorbing the treatment effect itself.
+
+**The covariate gets its own balance check.** CUPED is only valid when the
+pre-period covariate is balanced across arms — which randomisation should give
+you for free, since `x` predates assignment. When it isn't balanced, the
+adjustment moves the estimate for a reason that has nothing to do with the
+treatment. So the model computes `covariate_balance_z` and blocks the adjusted
+readout past the same p < 0.001 bar the SRM check uses. Same discipline, one
+layer down.
+
 ---
 
 ## What's in it
@@ -67,9 +93,10 @@ you a slightly wrong interval that nobody checks.
 | `stg_events` | Event stream, revenue defaulted to zero |
 | `stg_users` | User registry |
 | `int_experiment_exposures` | First exposure per user per experiment; drops assigned-but-never-exposed |
-| `int_user_metrics` | One row per exposed user: converted, revenue, guardrail flag |
+| `int_user_metrics` | One row per exposed user: converted, revenue, guardrail flag, pre-period covariate |
 | `fct_experiment_health` | SRM chi-square and a plain-language readout verdict |
 | `fct_experiment_results` | Lift, z, two-sided p, 95% CI, interpretation, per metric |
+| `fct_experiment_results_cuped` | CUPED-adjusted conversion beside the unadjusted result, with variance reduction and a covariate balance check |
 
 **Guardrail metrics are first-class.** `support_ticket_created` is reported
 alongside conversion, because a treatment that lifts conversion while driving
@@ -94,7 +121,7 @@ two-sided p = 2 * (1 - Phi(|z|))
 Schema tests cover uniqueness, nullability, accepted values and range bounds
 (rates and p-values constrained to [0,1]).
 
-Three singular tests encode things that should be impossible:
+Six singular tests encode things that should be impossible:
 
 - `assert_one_assignment_per_user_per_experiment` — a double-bucketed user means
   the assignment service isn't deterministic, which invalidates everything downstream
@@ -102,6 +129,22 @@ Three singular tests encode things that should be impossible:
   chronologically impossible and indicates clock skew or a join defect
 - `assert_confidence_interval_contains_point_estimate` — arithmetic sanity on the
   interval construction
+- `assert_cuped_unadjusted_matches_results` — the unadjusted side of the CUPED
+  table must be the same readout as `fct_experiment_results`. If they drift
+  apart, the variance reduction is being measured against the wrong baseline
+  while still looking precise
+- `assert_cuped_variance_reduction_matches_correlation` — checks the model
+  against the theory it claims to implement: variance should fall by about
+  `corr(x, y)²`. This is the one that catches a sign error in `theta`, which
+  otherwise produces entirely plausible-looking numbers
+- `assert_cuped_covariate_precedes_assignment` — a user's pre-period purchases
+  plus their post-exposure purchases can never exceed the purchases they made.
+  If the two windows ever overlap, the same event is counted twice and the sum
+  goes over the total
+
+The CUPED tests were verified by mutation: flipping the sign of `theta` in the
+adjustment makes two of them fail, so they are checking something rather than
+passing by construction.
 
 ---
 
@@ -142,8 +185,8 @@ dbt deps
 dbt build --target duckdb
 ```
 
-That is the command CI runs. It builds 3 seeds, 3 views and 2 tables and passes
-28 data tests in about three seconds, and it reproduces every number in the table
+That is the command CI runs. It builds 3 seeds, 3 views and 3 tables and passes
+40 data tests in about three seconds, and it reproduces every number in the tables
 below exactly.
 
 Against a real warehouse, point the `dev` target at Snowflake instead:
@@ -167,6 +210,35 @@ Regenerate them with `python scripts/generate_seeds.py` — the random seed is f
 The third case matters as much as the first. A pipeline that only ever produces
 winners isn't measuring anything.
 
+### What CUPED does to those readouts
+
+| Experiment | Unadjusted lift (95% CI) | CUPED lift (95% CI) | Variance removed |
+|---|---|---|---|
+| `checkout_redesign_v2` | +0.0245 (0.0042, 0.0448), p = 0.018 | +0.0239 (0.0049, 0.0428), p = 0.013 | 13.0% |
+| `onboarding_tooltip` | blocked — SRM | blocked — SRM | 6.3% |
+| `pricing_page_copy` | −0.0096 (−0.0306, 0.0114), p = 0.369 | −0.0044 (−0.0243, 0.0155), p = 0.664 | 10.4% |
+
+The estimate barely moves and the interval tightens — which is exactly what
+variance reduction is supposed to look like. It does not manufacture a result:
+`pricing_page_copy` is still a null, and `onboarding_tooltip` is still blocked.
+
+**Read the 13.0% as a property of this generator, not of anything real.** The
+seeds had no pre-experiment data, so `scripts/generate_seeds.py` now writes
+purchase history in the 28 days before each user's assignment, drawn from a
+separate random stream and appended, leaving every pre-existing row and every
+existing readout byte-for-byte unchanged. The correlation between that covariate
+and conversion — and therefore the size of the variance reduction — is set by two
+constants at the top of the generator, fixed before looking at any result. On
+real data the number would be whatever it would be. What the figures here
+demonstrate is that the arithmetic is right, not that CUPED buys you 13%.
+
+One honest wrinkle, stated because it would otherwise be invisible: in a real
+experiment the covariate is measured before randomisation and is independent of
+the variant by construction. Here the outcomes were already fixed, so the only
+way to manufacture a correlated covariate was to condition on the realised
+outcome, which induces a small incidental imbalance between arms. That is
+precisely why `covariate_balance_z` exists and why the model blocks on it.
+
 ---
 
 ## What this is not
@@ -179,7 +251,6 @@ It's a focused demonstration, not a platform. Honest about its edges:
 - **No multiple-comparison correction.** Reading many metrics at alpha = 0.05
   means some will be "significant" by chance. The guardrail framing partly covers
   for this; a Benjamini-Hochberg step would cover it properly.
-- **No variance reduction.** CUPED would meaningfully tighten the intervals here.
 - **Binary metrics only** for the z test. Revenue is carried through to
   `int_user_metrics` but not tested, because revenue distributions are heavily
   skewed and a t-test on raw revenue is usually the wrong tool.
